@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUpRight, Box, Check, ChevronLeft, ChevronRight, CircleAlert, File, Folder,
+  Box, Check, ChevronLeft, ChevronRight, CircleAlert, ExternalLink, File, Folder,
   GitBranch, GitPullRequest, Image as ImageIcon, Layers3, LoaderCircle, LogOut,
   Pause, Play, ScanLine, Upload, X,
 } from 'lucide-react';
@@ -114,6 +114,7 @@ function AssetReview({ file }) {
   const [playing, setPlaying] = useState(false);
   const after = file.after?.frames ?? [];
   const before = file.before?.frames ?? [];
+  const difference = file.diff?.frames?.[frame];
   const count = view === 'asset' ? after.length : Math.max(before.length, after.length, file.diff?.frames?.length ?? 0);
   useEffect(() => {
     if (!playing || count < 2) return;
@@ -149,6 +150,14 @@ function AssetReview({ file }) {
         {view !== 'diff' && <PreviewPane label="Staged version" asset={file.after} frame={frame} blank="Preview unavailable" />}
         {view === 'diff' && <PreviewPane label="Highlighted changes" asset={file.diff} frame={frame} blank="Comparison unavailable" />}
       </div>
+      {view === 'diff' && difference && (
+        <div className="diff-details">
+          <span><i aria-hidden="true" /> {difference.changed ? 'Changes in this frame' : 'No changes in this frame'}</span>
+          {difference.beforeDuration !== difference.afterDuration && (
+            <span>Timing {difference.beforeDuration ?? '—'} ms before, {difference.afterDuration ?? '—'} ms staged</span>
+          )}
+        </div>
+      )}
       {count > 1 && (
         <div className="animation" aria-label="Animation controls">
           <button className="icon-button" aria-label={playing ? 'Pause animation' : 'Play animation'} onClick={() => setPlaying(!playing)}>
@@ -175,6 +184,7 @@ function Workspace({ session, onSignOut }) {
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const input = useRef(null);
+  const nextId = useRef(0);
 
   function clearReview() {
     setReview(null);
@@ -185,7 +195,7 @@ function Workspace({ session, onSignOut }) {
   function addFiles(list) {
     if (busy || !list?.length) return;
     const intake = Array.from(list, file => ({
-      id: crypto.randomUUID(),
+      id: nextId.current++,
       path: file.webkitRelativePath || file.name,
       file,
     }));
@@ -206,6 +216,11 @@ function Workspace({ session, onSignOut }) {
     setError('');
     setReview(null);
     setPull(null);
+    if (items.length > 32 || items.some(item => item.file.size > 20 * 1024 ** 2) ||
+        items.reduce((total, item) => total + item.file.size, 0) > 40 * 1024 ** 2) {
+      setError('Stage up to 32 files, 20 MiB per file and 40 MiB per batch.');
+      return;
+    }
     setBusy('preview');
     try {
       const files = await Promise.all(items.map(async item => ({
@@ -275,7 +290,7 @@ function Workspace({ session, onSignOut }) {
           <div className="success" role="status">
             <span className="success-icon"><Check size={20} /></span>
             <div><strong>Batch submitted for review</strong><p>Commit <code>{pull.commit.slice(0, 7)}</code></p></div>
-            <a href={pull.url} target="_blank" rel="noreferrer">Pull request #{pull.number} <ArrowUpRight size={17} /></a>
+            <a href={pull.url} target="_blank" rel="noreferrer">Pull request #{pull.number} <ExternalLink size={16} /></a>
           </div>
         )}
         <div className="workspace-grid">
