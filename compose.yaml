@@ -1,0 +1,34 @@
+name: onlinecommit
+
+services:
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      default:
+      home_server:
+        aliases:
+          - onlinecommit-frontend
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      ONLINECOMMIT_BIND: 0.0.0.0
+      ONLINECOMMIT_ACCOUNTS: /data/accounts.json
+      ONLINECOMMIT_ORIGIN: ${ONLINECOMMIT_ORIGIN:-https://onlinecommit.bonnybonnybonaktan.xyz}
+      ONLINECOMMIT_GITHUB_TOKEN: ${ONLINECOMMIT_GITHUB_TOKEN:?Set ONLINECOMMIT_GITHUB_TOKEN in .env}
+      ONLINECOMMIT_REPOSITORY: ${ONLINECOMMIT_REPOSITORY:-bonaktan/DND}
+      ONLINECOMMIT_SECRET: ${ONLINECOMMIT_SECRET:-}
+    volumes:
+      - accounts:/data
+
+networks:
+  home_server:
+    external: true
+    name: ${ONLINECOMMIT_PROXY_NETWORK:-home-server_shared_infra_net}
+
+volumes:
+  accounts:

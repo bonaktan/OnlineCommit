@@ -29,6 +29,28 @@ Open [the local workspace](http://127.0.0.1:8000). The Python service serves the
 
 For Vite hot reload, start the backend with `ONLINECOMMIT_ORIGIN=http://127.0.0.1:8000,http://localhost:5173`, run `npm run dev --prefix frontend`, and open [the Vite workspace](http://localhost:5173). The Vite proxy targets port 8000.
 
+## Deploy on Home-Server
+
+Run this Compose project on the same Docker host as Home-Server. Its nginx reaches `onlinecommit-frontend:80` over `home-server_shared_infra_net`. The frontend serves the built Vite app and forwards `/api/` to Python on the project network. Neither container publishes a host port.
+
+Copy `.env.example` to `.env` and set `ONLINECOMMIT_GITHUB_TOKEN`. Set `ONLINECOMMIT_ORIGIN` to the public HTTPS origin if you use a different hostname. Set `ONLINECOMMIT_PROXY_NETWORK` if you use a different Home-Server Compose project name.
+
+```sh
+docker compose up -d --build
+docker compose exec backend python -m backend.server account alex
+```
+
+The named `accounts` volume keeps collaborator accounts across container updates. Back it up as part of the deployment.
+
+Copy [the nginx vhost](deploy/home-server-nginx.conf) to Home-Server's `infra/nginx/conf.d/external/onlinecommit.conf`. Update the hostname and certificate paths if needed. Configure your DNS or Cloudflare Tunnel hostname to reach Home-Server's nginx. From the Docker host, check and reload nginx.
+
+```sh
+docker exec infra-nginx nginx -t
+docker exec infra-nginx nginx -s reload
+```
+
+The vhost and frontend proxy both allow 55 MiB request bodies for base64-encoded batches.
+
 ## Submit a batch
 
 1. Sign in and stage up to 32 files. Each file can be up to 20 MiB, with 40 MiB per batch.
