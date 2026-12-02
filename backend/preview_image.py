@@ -5,15 +5,16 @@ from PIL import Image, ImageSequence
 
 
 MAX_PIXELS = 4_194_304
+MAX_MAP_PIXELS = 12_582_912
 MAX_FRAME_PIXELS = 16_777_216
 MAX_FRAMES = 240
 
 
-def check_size(width, height, frames=1):
+def check_size(width, height, frames=1, *, max_pixels=MAX_PIXELS):
     if (
         not 0 < width <= 8192
         or not 0 < height <= 8192
-        or width * height > MAX_PIXELS
+        or width * height > max_pixels
         or not 0 < frames <= MAX_FRAMES
         or width * height * frames > MAX_FRAME_PIXELS
     ):

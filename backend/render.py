@@ -10,7 +10,7 @@ import zlib
 from PIL import Image, ImageChops, ImageDraw
 
 from .preview_aseprite import render_aseprite
-from .preview_image import check_size, opacity, raster
+from .preview_image import MAX_MAP_PIXELS, MAX_PIXELS, check_size, opacity, raster
 from .preview_tiled import render_tiled
 
 
@@ -71,7 +71,7 @@ def compare(path, before, after, old_geometry, new_geometry):
     height = max(max(image.height for image, _ in before) + old_y,
                  max(image.height for image, _ in after) + new_y) - top
     count = max(len(before), len(after))
-    check_size(width, height, count)
+    check_size(width, height, count, max_pixels=MAX_MAP_PIXELS if kind == "regions" else MAX_PIXELS)
     diff_frames = []
     for index in range(count):
         first = Image.new("RGBA", (width, height))

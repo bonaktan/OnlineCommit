@@ -93,6 +93,31 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(map_review["diff"]["kind"], "regions")
         self.assertEqual(tileset_review["diff"]["kind"], "tiles")
 
+    def test_tiled_tileset_uses_first_frame_of_aseprite_dependency(self):
+        path = "assets/tiles/floor.tsx"
+        image = "assets/textures/floor.ase"
+        tileset = b'''<tileset tilewidth="2" tileheight="1" columns="0" tilecount="1">
+            <tile id="0"><image source="../textures/floor.ase"/></tile></tileset>'''
+        content = {path: tileset, image: aseprite((42, 84, 126, 255), [50, 90])}
+        [entry] = review_batch({path: tileset}, content.get)
+        self.assertEqual(entry["warnings"], [])
+        self.assertEqual(preview_pixel(entry["after"], (0, 0)), (42, 84, 126, 255))
+        self.assertEqual(preview_pixel(entry["after"], (1, 0)), (0, 0, 0, 0))
+
+    def test_finite_isometric_tiled_map_projects_columns_diagonally(self):
+        path = "assets/maps/iso.tmx"
+        image = "assets/maps/sheet.png"
+        room = b'''<map orientation="isometric" width="2" height="1" tilewidth="4" tileheight="2">
+            <tileset firstgid="1" tilewidth="4" tileheight="2" tilecount="1" columns="1">
+                <image source="sheet.png"/>
+            </tileset>
+            <layer width="2" height="1"><data encoding="csv">0,1</data></layer></map>'''
+        [entry] = review_batch({path: room}, {image: png("red", (4, 2))}.get)
+        self.assertEqual(entry["warnings"], [])
+        self.assertEqual((entry["after"]["width"], entry["after"]["height"]), (6, 3))
+        self.assertEqual(preview_pixel(entry["after"], (0, 0)), (0, 0, 0, 0))
+        self.assertEqual(preview_pixel(entry["after"], (2, 1)), (255, 0, 0, 255))
+
     def test_tiled_reference_outside_assets_is_reported(self):
         path = "assets/room.tmx"
         room = b'''<map width="1" height="1" tilewidth="2" tileheight="2">

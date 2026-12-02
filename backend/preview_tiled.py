@@ -1,12 +1,14 @@
 from base64 import b64decode
 from pathlib import PurePosixPath
-from struct import iter_unpack
+from struct import error as StructError, iter_unpack
 from xml.etree import ElementTree
 import posixpath
+import zlib
 
 from PIL import Image, ImageChops, ImageColor
 
-from .preview_image import MAX_PIXELS, check_size, decompress, opacity, raster
+from .preview_aseprite import render_aseprite
+from .preview_image import MAX_MAP_PIXELS, MAX_PIXELS, check_size, decompress, opacity, raster
 
 
 class XMLTree(ElementTree.TreeBuilder):
@@ -53,8 +55,11 @@ def load_image(path, node, read, warn):
     if data is None:
         return None
     try:
-        image = raster(data, first_only=True)
-    except (OSError, ValueError, Image.DecompressionBombError):
+        if PurePosixPath(resolved).suffix.lower() in (".ase", ".aseprite"):
+            image = render_aseprite(data, lambda message: warn(f"{resolved}: {message}"), first_only=True)[0][0]
+        else:
+            image = raster(data, first_only=True)
+    except (OSError, ValueError, IndexError, StructError, zlib.error, Image.DecompressionBombError):
         warn(f"Unable to render image dependency: {resolved}")
         return None
     if node.get("trans"):
@@ -79,6 +84,7 @@ class Tileset:
             raise ValueError("Invalid Tiled tileset dimensions")
         self.atlas = None
         self.images = {}
+        self.animation_starts = {}
         tile_offset = root.find("tileoffset")
         self.offset = (
             (integer(tile_offset, "x"), integer(tile_offset, "y")) if tile_offset is not None else (0, 0)
@@ -98,10 +104,13 @@ class Tileset:
             image = tile.find("image")
             if image is not None:
                 self.images[integer(tile, "id")] = load_image(path, image, read, warn)
-            if tile.find("animation") is not None:
+            frame = tile.find("animation/frame")
+            if frame is not None:
+                self.animation_starts[integer(tile, "id")] = integer(frame, "tileid")
                 warn("Tiled tile animation is shown as a still image")
 
     def tile(self, index):
+        index = self.animation_starts.get(index, index)
         if index in self.images:
             return self.images[index]
         if self.atlas is None or not 0 <= index < self.count:
@@ -174,13 +183,48 @@ def map_layers(root, warn, depth=0, x=0, y=0, alpha=255):
             yield node, position, layer_alpha
 
 
+def tile_positions(cols, rows, order, isometric):
+    if isometric:
+        # A screen row contains the cells with the same column + row.
+        for diagonal in range(cols + rows - 1):
+            for col in range(max(0, diagonal - rows + 1), min(cols, diagonal + 1)):
+                yield col, diagonal - col
+        return
+    row_range = range(rows) if order.endswith("down") else reversed(range(rows))
+    for row in row_range:
+        col_range = range(cols) if order.startswith("right") else reversed(range(cols))
+        for col in col_range:
+            yield col, row
+
+
 def render_map(root, path, read, warn):
-    if root.get("orientation", "orthogonal") != "orthogonal":
-        raise ValueError(f"Unsupported Tiled map orientation: {root.get('orientation')}")
+    orientation = root.get("orientation", "orthogonal")
+    infinite = root.get("infinite") == "1"
+    if orientation not in ("orthogonal", "isometric") or (orientation == "isometric" and infinite):
+        raise ValueError(f"Unsupported Tiled map orientation or layout: {orientation}")
+    isometric = orientation == "isometric"
     tw, th = integer(root, "tilewidth"), integer(root, "tileheight")
     check_size(tw, th)
-    width, height = integer(root, "width") * tw, integer(root, "height") * th
-    bounds = [(0, 0, width, height)] if root.get("infinite") != "1" else []
+    map_cols, map_rows = integer(root, "width"), integer(root, "height")
+    origin_x = map_rows * tw // 2 if isometric else 0
+
+    def project(col, row):
+        if isometric:
+            return origin_x + (col - row) * tw // 2 - tw // 2, (col + row) * th // 2
+        return col * tw, row * th
+
+    def layer_bounds(col, row, cols, rows, x=0, y=0):
+        if isometric:
+            left, _ = project(col, row + rows - 1)
+            right, _ = project(col + cols - 1, row)
+            _, top = project(col, row)
+            _, bottom = project(col + cols - 1, row + rows - 1)
+        else:
+            left, top = project(col, row)
+            right, bottom = project(col + cols - 1, row + rows - 1)
+        return x + left, y + top, x + right + tw, y + bottom + th
+
+    bounds = [layer_bounds(0, 0, map_cols, map_rows)] if not infinite else []
     tilesets = []
     for node in root.findall("tileset"):
         first = integer(node, "firstgid")
@@ -233,16 +277,15 @@ def render_map(root, path, read, warn):
             except (ValueError, OverflowError) as exc:
                 warn(str(exc))
                 continue
-            start_x = x + integer(dimension, "x") * tw
-            start_y = y + integer(dimension, "y") * th
-            bounds.append((start_x, start_y, start_x + cols * tw, start_y + rows * th))
-            layers.append(((cols, rows, values), start_x, start_y, alpha))
+            col, row = integer(dimension, "x"), integer(dimension, "y")
+            bounds.append(layer_bounds(col, row, cols, rows, x, y))
+            layers.append(((cols, rows, col, row, values), x, y, alpha))
 
     left = min((region[0] for region in bounds), default=0)
     top = min((region[1] for region in bounds), default=0)
     right = max((region[2] for region in bounds), default=tw)
     bottom = max((region[3] for region in bounds), default=th)
-    check_size(max(1, right - left), max(1, bottom - top))
+    check_size(max(1, right - left), max(1, bottom - top), max_pixels=MAX_MAP_PIXELS)
     background = root.get("backgroundcolor", "#00000000")
     if len(background) == 9:
         background = "#" + background[3:] + background[1:3]
@@ -253,42 +296,40 @@ def render_map(root, path, read, warn):
         if isinstance(content, Image.Image):
             canvas.alpha_composite(opacity(content, alpha), (x - left, y - top))
             continue
-        cols, rows, values = content
-        row_range = range(rows) if order.endswith("down") else reversed(range(rows))
-        for row in row_range:
-            col_range = range(cols) if order.startswith("right") else reversed(range(cols))
-            for col in col_range:
-                encoded = values[row * cols + col]
-                if not encoded:
-                    continue
-                if encoded not in cache:
-                    gid = encoded & 0x0FFFFFFF
-                    tile = None
-                    for first, tileset in tilesets:
-                        if gid < first:
-                            continue
-                        tile = tileset.tile(gid - first) if tileset else None
-                        break
-                    if tile is not None:
-                        if encoded & 0x20000000:
-                            tile = tile.transpose(Image.Transpose.TRANSPOSE)
-                        if encoded & 0x80000000:
-                            tile = tile.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                        if encoded & 0x40000000:
-                            tile = tile.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-                        tile_x, tile_y = tileset.offset
-                    else:
-                        warn(f"Missing Tiled tile for GID {gid}")
-                        tile_x = tile_y = 0
-                    if len(cache) < 256:
-                        cache[encoded] = tile, tile_x, tile_y
-                else:
-                    tile, tile_x, tile_y = cache[encoded]
+        cols, rows, start_col, start_row, values = content
+        for col, row in tile_positions(cols, rows, order, isometric):
+            encoded = values[row * cols + col]
+            if not encoded:
+                continue
+            if encoded not in cache:
+                gid = encoded & 0x0FFFFFFF
+                tile = None
+                for first, tileset in tilesets:
+                    if gid < first:
+                        continue
+                    tile = tileset.tile(gid - first) if tileset else None
+                    break
                 if tile is not None:
-                    canvas.alpha_composite(
-                        opacity(tile, alpha),
-                        (x - left + col * tw + tile_x, y - top + (row + 1) * th - tile.height + tile_y),
-                    )
+                    if encoded & 0x20000000:
+                        tile = tile.transpose(Image.Transpose.TRANSPOSE)
+                    if encoded & 0x80000000:
+                        tile = tile.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                    if encoded & 0x40000000:
+                        tile = tile.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+                    tile_x, tile_y = tileset.offset
+                else:
+                    warn(f"Missing Tiled tile for GID {gid}")
+                    tile_x = tile_y = 0
+                if len(cache) < 256:
+                    cache[encoded] = tile, tile_x, tile_y
+            else:
+                tile, tile_x, tile_y = cache[encoded]
+            if tile is not None:
+                screen_x, screen_y = project(start_col + col, start_row + row)
+                canvas.alpha_composite(
+                    opacity(tile, alpha),
+                    (x - left + screen_x + tile_x, y - top + screen_y + th - tile.height + tile_y),
+                )
     return [(canvas, 100)], (left, top)
 
 

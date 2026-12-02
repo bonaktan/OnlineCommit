@@ -34,12 +34,14 @@ def apply_palette(colors, kind, data):
             offset += 3
 
 
-def render_aseprite(data, warn):
+def render_aseprite(data, warn, *, first_only=False):
     file_size, magic, count, width, height, depth, flags, speed = unpack_from("<I5HIH", data)
     if len(data) < 128 or file_size != len(data) or magic != 0xA5E0:
         raise ValueError("Invalid Aseprite header")
     if depth not in (8, 16, 32):
         raise ValueError("Unsupported Aseprite color depth")
+    if first_only and count:
+        count = 1
     check_size(width, height, count)
 
     transparent = data[28]
