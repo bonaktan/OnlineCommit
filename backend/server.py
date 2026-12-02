@@ -224,12 +224,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def get(self, path):
         if path == "/api/session":
-            username = self.server.accounts.username(self.token())
-            self.send_json(200, {
-                "username": username,
-                "branch": f"assets/{username}",
-                "repository": self.server.submissions.github.repository,
-            })
+            self.send_session(self.token())
         elif path == "/":
             self.static(STATIC / "index.html")
         elif path.startswith("/api/"):
@@ -239,6 +234,14 @@ class Handler(BaseHTTPRequestHandler):
             if not resolved.is_relative_to(STATIC) or not resolved.is_file():
                 raise AppError(404, "File not found.")
             self.static(resolved)
+
+    def send_session(self, token, set_cookie=False):
+        username = self.server.accounts.username(token)
+        self.send_json(200, {
+            "username": username,
+            "branch": f"assets/{username}",
+            "repository": self.server.submissions.github.repository,
+        }, token if set_cookie else None)
 
     def static(self, path):
         if not path.is_file():
@@ -271,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
             token = self.server.accounts.login(
                 payload.get("username"), payload.get("password"), self.client_address[0], self.token(),
             )
-            self.send_json(200, {"username": self.server.accounts.username(token)}, token)
+            self.send_session(token, set_cookie=True)
             return
         if path not in {"/api/preview", "/api/submit"}:
             raise AppError(404, "Endpoint not found.")

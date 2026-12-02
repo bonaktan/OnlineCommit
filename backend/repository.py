@@ -92,10 +92,24 @@ class GitHub:
     def compare(self, main, head):
         return self.request("GET", f"/compare/{main}...{head}?per_page=1")
 
+    def pulls(self, branch, state, page=1):
+        query = urlencode({"state": state, "base": "main", "head": f"{self.owner}:{branch}",
+                           "page": page, "per_page": 100})
+        return self.request("GET", "/pulls?" + query)
+
     def open_pr(self, branch):
-        query = urlencode({"state": "open", "base": "main", "head": f"{self.owner}:{branch}"})
-        pulls = self.request("GET", "/pulls?" + query)
+        pulls = self.pulls(branch, "open")
         return pulls[0] if pulls else None
+
+    def has_closed_pr(self, branch, commit):
+        page = 1
+        while True:
+            pulls = self.pulls(branch, "closed", page)
+            if any(pull["head"]["sha"] == commit for pull in pulls):
+                return True
+            if len(pulls) < 100:
+                return False
+            page += 1
 
     def create_pr(self, branch, username):
         return self.request("POST", "/pulls", {
@@ -175,14 +189,15 @@ class Submissions:
 
     def baseline(self, branch, main, head):
         if not head or head == main:
-            return "main", main
+            return "main", main, None
         ahead = self.guard_pr(main, head)
-        if self.github.open_pr(branch):
-            return branch, head
+        pull = self.github.open_pr(branch)
+        if pull:
+            return branch, head, pull["number"]
         if ahead:
             raise AppError(409, "The branch has pending commits without an open pull request. "
                                 "Retry the original submission or ask the maintainer to resolve the branch.")
-        return "main", main
+        return "main", main, None
 
     def signature(self, username, files, fields):
         batch = sorted((path, hashlib.sha256(data).hexdigest()) for path, data in files.items())
@@ -192,11 +207,11 @@ class Submissions:
     def preview(self, username, files, review):
         branch = "assets/" + username
         main, head = self.heads(branch)
-        ref, sha = self.baseline(branch, main, head)
+        ref, sha, pull = self.baseline(branch, main, head)
         tree = AssetTree(self.github, sha)
         for path in files:
             tree.entry(path, destination=True)
-        snapshot = {"main": main, "head": head, "base": sha}
+        snapshot = {"main": main, "head": head, "base": sha, "pull": pull}
         snapshot["signature"] = self.signature(username, files, snapshot)
         return {
             "snapshot": snapshot,
@@ -205,10 +220,10 @@ class Submissions:
         }
 
     def submit(self, username, files, snapshot):
-        if not isinstance(snapshot, dict) or set(snapshot) != {"main", "head", "base", "signature"}:
+        if not isinstance(snapshot, dict) or set(snapshot) != {"main", "head", "base", "pull", "signature"}:
             raise AppError(400, "Preview the batch before submitting it.")
         signature = snapshot["signature"]
-        fields = {key: snapshot[key] for key in ("main", "head", "base")}
+        fields = {key: snapshot[key] for key in ("main", "head", "base", "pull")}
         if not isinstance(signature, str) or not hmac.compare_digest(
             signature.encode(), self.signature(username, files, fields).encode()
         ):
@@ -220,11 +235,11 @@ class Submissions:
         if head and head != fields["head"]:
             current = self.github.commit(head)
             if current["message"] == message and [parent["sha"] for parent in current["parents"]] == [fields["base"]]:
-                return self.finish(branch, username, main, head)
+                return self.finish(branch, username, main, head, fields["pull"], recovering=True)
         if main != fields["main"] or head != fields["head"]:
             raise AppError(409, "The repository changed. Preview the batch again before submitting.")
-        _, baseline = self.baseline(branch, main, head)
-        if baseline != fields["base"]:
+        _, baseline, pull = self.baseline(branch, main, head)
+        if (baseline, pull) != (fields["base"], fields["pull"]):
             raise AppError(409, "The pull request changed. Preview the batch again before submitting.")
 
         tree = AssetTree(self.github, baseline)
@@ -250,6 +265,9 @@ class Submissions:
         })["sha"]
         if self.heads(branch) != (main, head):
             raise AppError(409, "The repository changed. Preview the batch again before submitting.")
+        current_pull = self.github.open_pr(branch) if head else None
+        if (current_pull["number"] if current_pull else None) != pull:
+            raise AppError(409, "The pull request changed. Preview the batch again before submitting.")
         try:
             if head:
                 self.github.request("PATCH", "/git/refs/heads/" + quote(branch, safe="/"),
@@ -260,14 +278,18 @@ class Submissions:
             if error.github_status in {409, 422} and self.github.head(branch) != head:
                 raise AppError(409, "The branch changed. Retry the submission or preview the batch again.") from error
             raise
-        return self.finish(branch, username, main, commit)
+        return self.finish(branch, username, main, commit, pull)
 
-    def finish(self, branch, username, main, commit):
+    def finish(self, branch, username, main, commit, expected_pull, recovering=False):
         self.guard_pr(main, commit)
         if self.heads(branch) != (main, commit):
             raise AppError(409, "The repository changed during submission. Retry the submission.")
         pull = self.github.open_pr(branch)
+        if expected_pull is not None and (not pull or pull["number"] != expected_pull):
+            raise AppError(409, "The pull request from the preview is no longer open.")
         if not pull:
+            if recovering and self.github.has_closed_pr(branch, commit):
+                raise AppError(409, "The pull request for this submission has already been closed.")
             try:
                 pull = self.github.create_pr(branch, username)
             except GitHubError as error:

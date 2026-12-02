@@ -1,8 +1,11 @@
 import base64
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from .repository import AppError, GitHubError, Submissions
-from .server import decode_batch
+from .server import Accounts, decode_batch, password_hash
 
 
 class FakeGitHub:
@@ -13,6 +16,7 @@ class FakeGitHub:
         self.commits = {"main-sha": {"tree": {"sha": "base-tree"}}}
         self.trees = {"base-tree": {"README.md": {"sha": "readme", "type": "blob"}}}
         self.pr = None
+        self.closed = set()
         self.fail_create = False
         self.commit_count = 0
 
@@ -36,6 +40,9 @@ class FakeGitHub:
             raise GitHubError(503)
         self.pr = {"html_url": "https://github.com/example/assets/pull/1", "number": 1}
         return self.pr
+
+    def has_closed_pr(self, branch, commit):
+        return commit in self.closed
 
     def request(self, method, path, data=None):
         if method == "POST" and path == "/git/blobs":
@@ -117,6 +124,27 @@ class SubmissionTests(unittest.TestCase):
             self.service.submit("alex", self.files, snapshot)
         self.assertEqual(self.github.commit_count, 0)
 
+    def test_does_not_reopen_a_closed_pr_on_retry(self):
+        snapshot = self.preview()["snapshot"]
+        self.service.submit("alex", self.files, snapshot)
+
+        self.files = {"assets/portrait.png": b"replacement image"}
+        replacement = self.preview()["snapshot"]
+        self.service.submit("alex", self.files, replacement)
+        self.github.pr = None
+
+        with self.assertRaisesRegex(AppError, "no longer open"):
+            self.service.submit("alex", self.files, replacement)
+
+    def test_does_not_reopen_a_closed_initial_pr(self):
+        snapshot = self.preview()["snapshot"]
+        result = self.service.submit("alex", self.files, snapshot)
+        self.github.pr = None
+        self.github.closed.add(result["commit"])
+        with self.assertRaisesRegex(AppError, "already been closed"):
+            self.service.submit("alex", self.files, snapshot)
+        self.assertIsNone(self.github.pr)
+
     def test_detects_existing_non_asset_changes(self):
         self.github.heads["assets/alex"] = "unsafe-head"
         self.github.commits["unsafe-head"] = {"tree": {"sha": "unsafe-tree"}}
@@ -136,6 +164,22 @@ class SubmissionTests(unittest.TestCase):
                 {"path": "assets/folder", "data": content},
                 {"path": "assets/folder/file", "data": content},
             ]})
+
+    def test_removing_account_revokes_existing_session(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "accounts.json"
+            salt = b"synthetic-test-salt"
+            password = "synthetic-test-password"
+            path.write_text(json.dumps({
+                "alex": {"salt": salt.hex(), "hash": password_hash(password, salt)},
+            }))
+            accounts = Accounts(path)
+            token = accounts.login("alex", password, "127.0.0.1", None)
+            self.assertEqual(accounts.username(token), "alex")
+            path.unlink()
+            with self.assertRaisesRegex(AppError, "Sign in"):
+                accounts.username(token)
+            self.assertNotIn(token, accounts.sessions)
 
 
 if __name__ == "__main__":
