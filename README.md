@@ -1,5 +1,7 @@
 # OnlineCommit
 
+**Use of AI Declaration**: This software is fulyl vibecoded to solve a very specific problem with the developemnt of [bonaktan/DND](https://github.com/bonaktan/DND)
+
 OnlineCommit gives collaborators a browser workspace for submitting game assets to `bonaktan/DND`. Each account writes to its own `assets/<username>` branch. The backend checks the previewed revision and the pull request's file scope before sending the batch to GitHub. The maintainer reviews the resulting pull request into `main`.
 
 ## Run locally
